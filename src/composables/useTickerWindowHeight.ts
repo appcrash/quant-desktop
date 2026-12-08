@@ -1,17 +1,26 @@
-// useTickerWindowHeight.ts — 让行情条窗口高度跟着内容走，适配系统缩放。
+// useTickerWindowHeight.ts — 让行情条窗口高度自适应内容，同时允许用户自由调整尺寸。
 //
-// 背景：行情条窗口尺寸写在 tauri.conf.json 里（220×40 逻辑像素，只能取一个
-// 固定值）。逻辑像素不随 DPI 变化，但内容的 CSS 像素高度在变：两行文本
-// line-height:1.4 + 上下 padding 本身就有 ~38.8px，再叠上不同缩放下的子像素
-// 取整，固定的那个数字总会在某些缩放下把内容裁掉一截 —— 100% 和 125% 裁掉的
-// 还不一样多。所以高度不能靠猜，得量。
+// === 历史背景（为什么要这个文件） ===
 //
-// 做法：量出内容真实需要多少逻辑像素，再把窗口高度设成同一个值。逻辑像素 =
-// webview 的 CSS 像素，所以量出来的数字可以直接喂给 `set_ticker_size`（后端按
-// 逻辑像素处理，并顺手把 min/max 尺寸提示钉成同一个值 —— 窗口因此不可被缩放）。
-// 这套逻辑不依赖平台：Windows 的系统缩放、macOS 的 Retina、Linux 的分数缩放
-// 都由 winit 折算成同一个 scale_factor，只要窗口和内容用同一把尺子（逻辑
-// 像素），就不会错位。
+// 行情条窗口尺寸原本写在 tauri.conf.json 里（220×40），逻辑像素不随 DPI 变化，
+// 但内容的 CSS 像素高度在变：两行文本 line-height:1.4 + 上下 padding ≈ 38.8px，
+// 再叠上不同缩放下的子像素取整，固定数字总会在某些缩放下把内容裁掉。所以高度
+// 不能靠猜，得量。
+//
+// 做法：量出内容真实需要多少逻辑像素，把窗口高度设成同一个值。逻辑像素 = webview
+// 的 CSS 像素，量出来的数字直接喂给 `set_ticker_size` 命令。
+//
+// === 现在的变化 ===
+//
+// 窗口不再被钉死 min/max（见 lib.rs 的 set_ticker_size），用户可以自由拖拽边缘
+// 调整宽高。所以这里的策略改成：
+//
+// 1. **高度只增不减**：内容驱动的 set_ticker_size 只在需要**长高**时才调用，
+//    不会把用户手动拉高的窗口缩回去。
+// 2. **宽度由用户决定**：set_ticker_size 不传 width —— 后端会从数据库读用户
+//    上次保存的宽度（见 saved_ticker_width）。
+// 3. **用户 resize 后保存**：监听 Resized 事件，把用户手动设置的宽高写回库，
+//    下次启动用这个值。
 import { onMounted, onUnmounted, watch, type Ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
@@ -23,9 +32,8 @@ const MIN_HEIGHT = 24;
 /** 高度变化超过这个值才真的改窗口，避免亚像素抖动引发 setSize 循环。 */
 const EPSILON = 0.5;
 
-// 宽度不在这里出现：改尺寸走 `set_ticker_size` 命令，宽度由 Rust 侧
-// `datasource::TICKER_WIDTH` 单点决定。前端只报高度，就既没有「三处常量要同步」
-// 的隐患，也不会在缩放切换的瞬间读到失真的 innerSize。
+/** 用户 resize 后保存尺寸的防抖间隔（毫秒）。 */
+const RESIZE_PERSIST_DELAY = 500;
 
 /** 缩放变化后的重试节奏：间隔毫秒数 × 次数（见 scheduleRetries 注释）。 */
 const RETRY_INTERVAL_MS = 150;
@@ -43,14 +51,11 @@ export interface TickerWindowHeightOptions {
 }
 
 /**
- * 观察 `content` 的自然高度，并把当前窗口的高度同步成它。
+ * 观察 `content` 的自然高度，并把当前窗口的高度同步成它（只增不减）。
+ * 同时监听用户手动 resize，保存宽高到数据库。
  *
  * `content` 必须是**内容高度不受窗口高度影响**的元素（自身不写 height:100%），
  * 否则「量高度 → 改窗口 → 再量」会自我循环。
- *
- * 改尺寸走 `set_ticker_size` 命令（后端顺手把 min/max 钉成同一个值），
- * webview 没有 `core:window:allow-set-size` 权限；这里只需要读几何与改位置，
- * 见 capabilities/default.json。
  */
 export function useTickerWindowHeight(
   content: Ref<HTMLElement | null>,
@@ -72,6 +77,7 @@ export function useTickerWindowHeight(
   const isReady = () => ready === undefined || ready.value;
 
   let unlistenScale: UnlistenFn | null = null;
+  let unlistenResize: UnlistenFn | null = null;
   let observerRef: ResizeObserver | null = null;
   let retryTimer: ReturnType<typeof setInterval> | null = null;
   let retryTicks = 0;
@@ -79,7 +85,11 @@ export function useTickerWindowHeight(
   let lastApplied = 0;
   /** 已写回 `ticker_height` 的高度，避免强制同步时重复写库。 */
   let lastPersisted = 0;
+  /** 已写回 `ticker_width` 的宽度，避免 resize 事件防抖期间重复写库。 */
+  let lastWidthPersisted = 0;
   let disposed = false;
+  /** resize 事件防抖定时器 */
+  let resizePersistTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * apply 的串行化状态。
    *
@@ -128,7 +138,8 @@ export function useTickerWindowHeight(
   }
 
   /**
-   * 把窗口高度设成当前内容高度。
+   * 把窗口高度设成当前内容高度，但只增不减 —— 用户手动拉高的窗口不会被
+   * 自动缩回去。
    *
    * 行情条贴在屏幕右下角，但改尺寸以左上角为锚伸缩：长高会把下边缘
    * 推出屏幕，压矮则让窗口悬在半空。所以改完尺寸后按「物理高度差」把
@@ -141,17 +152,31 @@ export function useTickerWindowHeight(
     if (target <= 0) return;
     if (!isReady()) return;
     if (!force && Math.abs(target - lastApplied) < EPSILON) return;
-    // 预读当前物理高度：改尺寸一旦生效窗口矩形就变了，位移量得拿改之前的算。
+
+    // 读当前窗口高度（物理像素），用来判断是不是需要长高
     let prevHeight: number | null = null;
+    let currentScale = 1;
     try {
-      prevHeight = (await appWindow.outerSize()).height;
+      const outerSize = await appWindow.outerSize();
+      prevHeight = outerSize.height;
+      currentScale = await appWindow.scaleFactor();
     } catch {
-      // 读不到就只改高度、放弃锚定
+      // 读不到就继续，但放弃锚定
     }
+
+    // 高度只增不减：目标高度（内容需要） <= 当前高度（用户设的）时，
+    // 除非是 force（缩放变化等必须同步的场景），否则跳过。
+    if (!force && prevHeight !== null) {
+      const currentLogicalHeight = prevHeight / currentScale;
+      if (target <= currentLogicalHeight + EPSILON) {
+        // 内容不需要更高 —— 不缩矮用户的窗口
+        lastApplied = target;
+        return;
+      }
+    }
+
     try {
-      // 只调高度，宽度由后端按 `datasource::TICKER_WIDTH` 单点给（见文件头）。
-      // 走 IPC 而不是 `setSize`：后端那一步会把 min/max 尺寸提示一起钉成同一个
-      // 值，窗口因此不可被用户/WM 缩放 —— 直接在 webview 里 setSize 就绕过了它。
+      // 只传 height，不传 width —— 后端从数据库读用户上次保存的宽度。
       await invoke('set_ticker_size', { height: Math.round(target) });
       lastApplied = target;
     } catch (e) {
@@ -159,6 +184,7 @@ export function useTickerWindowHeight(
       console.debug('[ticker] height sync skipped:', e);
       return;
     }
+
     if (prevHeight !== null) {
       try {
         // 用改尺寸之后的真实高度差，而不是 target × scale 的估算：
@@ -166,28 +192,18 @@ export function useTickerWindowHeight(
         let afterHeight = (await appWindow.outerSize()).height;
         if (afterHeight === prevHeight) {
           // 个别平台读回来的仍是旧值，退回按缩放估算（与旧实现一致）。
-          const scale = await appWindow.scaleFactor();
-          afterHeight = Math.round(target * scale);
+          afterHeight = Math.round(target * currentScale);
         }
         const growth = afterHeight - prevHeight;
         if (growth !== 0) {
           const pos = await appWindow.outerPosition();
           await appWindow.setPosition(new PhysicalPosition(pos.x, pos.y - growth));
         }
-        // 后端把 min/max 钉成了同一个值（禁止用户缩放）。如果哪一天某个平台
-        // 连**我们的**改尺寸也一起夹住，症状是窗口底部永久多出一截空白 ——
-        // 那是一年前在 Linux 上踩过的坑，这里留一条能查的记录，而不是靠肉眼发现。
-        const scale = await appWindow.scaleFactor().catch(() => 1);
-        const wanted = Math.round(target * scale);
-        if (Math.abs(afterHeight - wanted) > 1) {
-          console.warn(
-            `[ticker] 窗口高度没跟上内容: 目标 ${wanted}px / 实际 ${afterHeight}px（内容 ${target} 逻辑像素 × ${scale}）`,
-          );
-        }
       } catch (e) {
         console.debug('[ticker] bottom-edge anchor skipped:', e);
       }
     }
+
     // 高度写回库：下次启动/显示前先按它设尺寸，位置才不会因为
     // 「先按配置高度建窗、再按内容长高」而每次重启向上漂移。
     // 放在锚定之后：这条写库是一次额外的异步 IPC，夹在 set_ticker_size 和
@@ -200,6 +216,40 @@ export function useTickerWindowHeight(
         console.debug('[ticker] height persist skipped:', e);
       }
     }
+  }
+
+  /**
+   * 用户手动 resize 窗口后，防抖保存宽高到数据库。
+   *
+   * Resized 事件每帧触发，直接写库会造成大量 IPC。用定时器防抖，等用户
+   * 停止调整 RESIZE_PERSIST_DELAY 毫秒后再统一写一次。
+   */
+  async function onUserResize() {
+    if (resizePersistTimer) clearTimeout(resizePersistTimer);
+    resizePersistTimer = setTimeout(async () => {
+      resizePersistTimer = null;
+      if (disposed) return;
+      try {
+        const outer = await appWindow.outerSize();
+        const scale = await appWindow.scaleFactor();
+        const logicalW = Math.round(outer.width / scale);
+        const logicalH = Math.round(outer.height / scale);
+        // 宽度：如果和上次保存的不一样就写回
+        if (Math.abs(logicalW - lastWidthPersisted) >= 1) {
+          await invoke('set_setting', { key: 'ticker_width', value: String(logicalW) });
+          lastWidthPersisted = logicalW;
+        }
+        // 高度也写回（用户可能手动拉高了，我们需要记住）
+        if (Math.abs(logicalH - lastPersisted) >= 1) {
+          await invoke('set_setting', { key: 'ticker_height', value: String(logicalH) });
+          lastPersisted = logicalH;
+          // 更新 lastApplied 防止下次 applyOnce 误判
+          lastApplied = logicalH;
+        }
+      } catch (e) {
+        console.debug('[ticker] resize persist skipped:', e);
+      }
+    }, RESIZE_PERSIST_DELAY);
   }
 
   function scheduleSync() {
@@ -265,6 +315,21 @@ export function useTickerWindowHeight(
     window.visualViewport?.addEventListener('resize', onViewportResize);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
+    // 监听用户手动 resize 窗口 —— 保存宽高到数据库
+    appWindow
+      .listen<void>('resize', () => {
+        onUserResize();
+        // 同时让内容驱动也检查一下（缩放变化等）
+        scheduleSync();
+      })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenResize = unlisten;
+      })
+      .catch((e) => {
+        console.debug('[ticker] resize listener unavailable:', e);
+      });
+
     // 缩放因子变化是最直接的信号，收到就先重试一轮，再按常规路径同步一次
     appWindow
       .onScaleChanged(() => {
@@ -284,6 +349,7 @@ export function useTickerWindowHeight(
 
   onUnmounted(() => {
     disposed = true;
+    if (resizePersistTimer) { clearTimeout(resizePersistTimer); resizePersistTimer = null; }
     observerRef?.disconnect();
     observerRef = null;
     window.removeEventListener('resize', onWindowResize);
@@ -291,6 +357,8 @@ export function useTickerWindowHeight(
     document.removeEventListener('visibilitychange', onVisibilityChange);
     unlistenScale?.();
     unlistenScale = null;
+    unlistenResize?.();
+    unlistenResize = null;
     stopRetries();
     if (syncRaf) cancelAnimationFrame(syncRaf);
     pending = false;

@@ -178,6 +178,7 @@ pub(crate) fn restore_ticker_position(
     window: &tauri::WebviewWindow,
     db: &Database,
     logical_height: u32,
+    logical_width: u32,
 ) {
     let saved = read_saved_position(db);
     let keep = keep_in_screen(db);
@@ -191,7 +192,7 @@ pub(crate) fn restore_ticker_position(
     }
 
     // 物理尺寸必须按「目标显示器」的缩放算：启动时窗口还在默认位置（通常是
-    // 主屏），用 window.scale_factor() 会把 220 逻辑像素按错误的 DPI 折算，
+    // 主屏），用 window.scale_factor() 会把逻辑像素按错误的 DPI 折算，
     // 在混合缩放的多屏布局里把贴着边界的存档往内挤一截，且挤完还会写回库。
     // 目标显示器由存档坐标在物理坐标系里最近的那块决定；没有存档时用主屏
     // （默认位置就在主屏右下角）。
@@ -213,7 +214,7 @@ pub(crate) fn restore_ticker_position(
         })
         .unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
     let size = (
-        (crate::datasource::TICKER_WIDTH as f64 * scale).round().max(1.0) as u32,
+        (logical_width as f64 * scale).round().max(1.0) as u32,
         (logical_height as f64 * scale).round().max(1.0) as u32,
     );
 

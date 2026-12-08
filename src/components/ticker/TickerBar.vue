@@ -317,6 +317,9 @@ function clearOpenError() {
 async function handleClick(event: MouseEvent | KeyboardEvent) {
   // 键盘走 keydown，没有 button；鼠标事件里中键/右键也不该打开主窗口。
   if (event instanceof MouseEvent && (event.button !== 0 || isDragging)) return;
+  // 透明背景模式下屏蔽所有点击事件（不打开主界面、不触发重试），
+  // 但鼠标拖拽由 onMouseDown 独立处理，不受此影响。
+  if (settings.tickerTransparent && event instanceof MouseEvent) return;
   if (initFailed.value) {
     if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
     if (unlistenDatasource) { unlistenDatasource(); unlistenDatasource = null; }
@@ -440,6 +443,14 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
         {{ watchlist.items.length === 0 ? '暂无自选' : '暂未设置播报标的' }}
       </div>
     </div>
+    <!-- 透明模式下的交互提示：窗口开启了 click-through（set_ignore_cursor_events），
+         前端收不到任何鼠标事件，告诉用户改用 Alt + 拖动（WM 原生支持，
+         Linux GNOME/KDE/Openbox/i3、Windows、macOS 都有对应的等价组合键）。
+         只在透明模式下显示，鼠标事件被穿透，这个元素只是视觉提示。 -->
+    <div v-if="settings.tickerTransparent" class="transparency-hint" aria-hidden="true">
+      <span class="transparency-hint-kbd">Alt</span>
+      <span class="transparency-hint-text">+拖动移动</span>
+    </div>
   </div>
 </template>
 
@@ -451,7 +462,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   user-select: none;
   cursor: grab;
   overflow: hidden;
+  position: relative;
   transition: background var(--transition-fast);
+}
+/* 透明模式下窗口开启 click-through（Rust 侧 set_ignore_cursor_events），
+   前端收不到任何鼠标事件，光标不该再假装是 grab。Alt+拖动由 WM 处理。 */
+.ticker-bar.is-transparent {
+  cursor: default;
 }
 .ticker-bar:hover {
   background: rgba(255, 255, 255, 0.03);
@@ -614,5 +631,33 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   color: var(--color-warning);
   font-size: 9px;
   opacity: 0.7;
+}
+/* 透明模式下右下角的拖拽提示：窗口开启了 click-through，前端收不到
+   mousedown，告诉用户用 WM 原生的 Alt+拖动移动窗口。只当 ticker-bar
+   有 is-transparent 类时才渲染（v-if 控制），鼠标事件也不会命中这里。 */
+.transparency-hint {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 9px;
+  line-height: 1;
+  color: rgba(180, 180, 180, 0.5);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+.transparency-hint-kbd {
+  display: inline-block;
+  padding: 0 2px;
+  border-radius: 2px;
+  border: 1px solid rgba(180, 180, 180, 0.35);
+  font-family: var(--font-mono, monospace);
+  font-size: 8px;
+  line-height: 1.3;
+  color: rgba(200, 200, 200, 0.7);
+  background: rgba(0, 0, 0, 0.15);
 }
 </style>

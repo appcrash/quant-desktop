@@ -32,7 +32,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "dragDropEnabled": false,
-        "resizable": false,
+        "resizable": true,
         "focus": false,
         "visible": false,
         "transparent": true

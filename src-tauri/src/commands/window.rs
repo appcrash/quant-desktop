@@ -34,18 +34,29 @@ pub fn set_ticker_visible(
     })
 }
 
-/// 按内容高度调整行情条窗口，并把尺寸钉成不可缩放。
+/// 按内容高度调整行情条窗口。
 ///
-/// 前端 `useTickerWindowHeight` 量到内容高度后调这里，而不是直接用
-/// `setSize`：钉 min/max 提示的三步（清 → 改 → 钉回）必须和改尺寸**原子地**
-/// 成一组，中间被 WM 的手势插一步就可能把尺寸锁死在旧值上。实现单点在
-/// `crate::set_ticker_size`，与启动/显示路径共用一份。
+/// 前端 `useTickerWindowHeight` 量到内容高度后调这里。现在允许用户自由调整窗口尺寸
+/// （set_ticker_size 不再钉死 min/max），所以：
+/// - height: 前端按内容量出的高度（必传）
+/// - width: 可选，传了就用这个宽度；不传则从数据库读用户保存的宽度（或默认值）
+///
+/// 前端通常只传 height —— 让内容驱动的高度变化生效，而宽度保持用户上次调整的值。
 #[tauri::command]
-pub fn set_ticker_size(app: tauri::AppHandle, height: u32) -> Result<(), String> {
+pub fn set_ticker_size(
+    app: tauri::AppHandle,
+    db: State<'_, Arc<Database>>,
+    height: u32,
+    width: Option<u32>,
+) -> Result<(), String> {
     let window = app
         .get_webview_window("ticker")
         .ok_or_else(|| "Ticker window not found".to_string())?;
-    crate::set_ticker_size(&window, crate::datasource::TICKER_WIDTH, height.clamp(24, 600));
+    let w = match width {
+        Some(w) => w.clamp(150, 800),
+        None => crate::saved_ticker_width(&db),
+    };
+    crate::set_ticker_size(&window, w, height.clamp(24, 600));
     Ok(())
 }
 

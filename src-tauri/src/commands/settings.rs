@@ -31,6 +31,16 @@ pub fn set_setting(
     // Win32 拖拽钩子跑在原生回调里、读不到库，需要把开关镜像过去。
     crate::window_bounds::on_setting_changed(&key, &value);
 
+    // 透明模式切换 → 立刻让窗口进入/退出「忽略光标事件」：
+    // 透明开: ignore=true  → 点击穿透到下层应用（原生层，不是 CSS 层）
+    // 透明关: ignore=false  → 恢复正常鼠标交互
+    // 等用户下次打开行情条时也会被 lib.rs::setup 按保存的透明状态兜底，但
+    // 「正在显示行情条时切开关」这一路需要这里即时生效。
+    if key == crate::db::keys::TICKER_TRANSPARENT {
+        let ignore = value != "0";
+        crate::apply_ticker_click_through(&app, ignore);
+    }
+
     // 重新打开「限制在屏幕内」时立刻把停在屏幕外的行情条拉回来 —— 否则开关
     // 看起来没生效，要等用户下一次拖动或重新显示行情条。
     if key == crate::db::keys::TICKER_KEEP_IN_SCREEN && value != "0" {

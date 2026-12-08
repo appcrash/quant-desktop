@@ -294,30 +294,24 @@ pub fn show_main_window(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 设行情条窗口尺寸，并把尺寸钉成「不可由用户/WM 改」。
+/// 设行情条窗口尺寸，并设置合理的 min/max 范围允许用户自由缩放。
 ///
-/// 三步的顺序都是必需的，两两之间各有一个坑：
+/// 之前的实现把 min_size 和 max_size 钉成同一个值（与 set_resizable(false)
+/// 配合彻底禁止用户调整）。现在改为允许用户在合理范围内自由拖拽调整尺寸：
 ///
-/// 1. **先清 min/max 提示**：Linux/GTK 下非 resizable 窗口的尺寸提示会被
-///    `gtk_window_compute_hints()` 钉成同一个值（MAX_SIZE = MIN_SIZE），且那是
-///    **建窗时**的值 —— 不清掉，改高度就会被旧的 max 夹住：窗口只能撑大、收不回
-///    内容高度，行情条底部永久多出一截。
-/// 2. **改完再钉回同一个值**：这才是「锁尺寸」的落实处。不能只靠
-///    `set_resizable(false)` —— GNOME/Mutter 实测仍能给这种无边框窗口提供缩放
-///    手势；而此前放开 `set_resizable(true)` 更是直接把拖拽改大小打开了。
-///    WM 看到 min == max 就不给缩放手柄、边缘拖拽也无效。
-/// 3. 三步都在同一个调用里做完，用户手势插不进「已清提示、还没钉回去」的中间态。
+/// - min_size: 150×24（太窄截文字、太矮截单行行情）
+/// - max_size: 800×600（超过会变成大面板而非"条"）
 ///
-/// 行情条所有改尺寸的路径都必须走这里：启动、显示（`set_ticker_visible`）、以及
-/// 前端按内容量出的高度（`commands::window::set_ticker_size`）。非 Linux 上钉
-/// min/max 同样是禁止缩放的标准做法，三个平台的行为因此一致。
+/// 前端 set_ticker_size 命令只传 height（内容自动高度），width 来自数据库存档
+/// 或默认值（见 saved_ticker_width）。用户手动 resize 后的尺寸由前端监听
+/// Resized 事件写回库，下次启动时用那个值。
 pub(crate) fn set_ticker_size(window: &tauri::WebviewWindow, width: u32, height: u32) {
     let size: tauri::Size = tauri::LogicalSize::new(width as f64, height as f64).into();
-    let _ = window.set_min_size(None::<tauri::Size>);
-    let _ = window.set_max_size(None::<tauri::Size>);
+    let min: tauri::Size = tauri::LogicalSize::new(150.0, 24.0).into();
+    let max: tauri::Size = tauri::LogicalSize::new(800.0, 600.0).into();
+    let _ = window.set_min_size(Some(min));
+    let _ = window.set_max_size(Some(max));
     let _ = window.set_size(size);
-    let _ = window.set_min_size(Some(size));
-    let _ = window.set_max_size(Some(size));
 }
 
 /// 行情条窗口的持久化高度（逻辑像素）。
@@ -334,6 +328,62 @@ fn saved_ticker_height(db: &Database) -> u32 {
         .and_then(|v| v.parse::<u32>().ok())
         .map(|h| h.clamp(24, 600))
         .unwrap_or(crate::datasource::TICKER_HEIGHT)
+}
+
+/// 行情条窗口的持久化宽度（逻辑像素）。
+///
+/// 与 `saved_ticker_height` 不同：宽度不是由内容自动决定的，而是用户手动调整后
+/// 写回库。首次启动（没有存档）时用 `TICKER_WIDTH` 常量（220）兜底。
+///
+/// 所有调用 `set_ticker_size` 设初始尺寸的地方都应该读这个函数，而不是直接用
+/// `TICKER_WIDTH` —— 否则用户上次调整的宽度会被每次启动覆盖回 220px。
+fn saved_ticker_width(db: &Database) -> u32 {
+    db.get_setting(keys::TICKER_WIDTH)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(|w| w.clamp(150, 800))
+        .unwrap_or(crate::datasource::TICKER_WIDTH)
+}
+
+/// 把 ticker 窗口设成「忽略光标事件」或恢复正常。
+///
+/// 透明背景模式开启时调用 `ignore=true`：窗口本身不再拦截鼠标点击，事件会
+/// 穿透到下面的应用。这不是 CSS `pointer-events: none` 能做到的 —— 原生层
+/// 仍会吞掉命中测试，下层窗口根本收不到事件。这里走 Tauri 的
+/// `WebviewWindow::set_ignore_cursor_events`，tao 会向 GTK 主线程发
+/// `CursorIgnoreEvents` 请求，X11/Wayland 都有对应实现。
+///
+/// 关闭透明模式或窗口被隐藏时，必须恢复 `ignore=false` —— 否则下次显示
+/// 行情条后它还是个「没响应」的透明壳，用户只能通过托盘关掉它。
+///
+/// ⚠️ 代价：开启后前端收不到任何鼠标事件（包括 mousedown），所以
+/// `startDragging()` 那条链也会断掉 —— 透明模式下用户无法拖行情条移动。
+pub fn apply_ticker_click_through(app: &tauri::AppHandle, ignore: bool) {
+    match app.get_webview_window("ticker") {
+        Some(window) => match window.set_ignore_cursor_events(ignore) {
+            Ok(()) => {
+                log::info!(
+                    "[ticker] click-through {}",
+                    if ignore { "ON (transparent mode)" } else { "OFF" }
+                );
+            }
+            Err(e) => {
+                log::warn!("[ticker] set_ignore_cursor_events({}) failed: {}", ignore, e);
+            }
+        },
+        None => {
+            log::debug!("[ticker] window not found, skip click-through ({})", ignore);
+        }
+    }
+}
+
+fn saved_ticker_transparent(db: &Database) -> bool {
+    db.get_setting(keys::TICKER_TRANSPARENT)
+        .ok()
+        .flatten()
+        .map(|v| v != "0")
+        .unwrap_or(false)
 }
 
 /// 显示/隐藏行情条窗口，并把可见性落盘到 `ticker_visible`。
@@ -362,20 +412,25 @@ pub fn set_ticker_visible(
         return Ok(());
     }
 
-    // 先按上次内容高度设尺寸，再 show / 恢复位置：位置是按「最终高度」存下的，
-    // 用配置里的 40px 建窗会让前端的长高补偿把窗口一路往上推（见
-    // saved_ticker_height 的注释）。
+    // 先按上次内容高度和用户调整的宽度设尺寸，再 show / 恢复位置：位置是按
+    // 「最终高度」存下的，用配置里的 40px 建窗会让前端的长高补偿把窗口一路往上推。
     let height = saved_ticker_height(db);
-    set_ticker_size(&window, crate::datasource::TICKER_WIDTH, height);
+    let width = saved_ticker_width(db);
+    set_ticker_size(&window, width, height);
 
     window.show().map_err(|e| e.to_string())?;
     let _ = window.set_always_on_top(true);
     let _ = window.set_skip_taskbar(true);
     apply_tool_window_style(&window);
 
+    // 透明模式 → 窗口显示时立刻进入忽略光标事件（用户上次保存的状态）。
+    // set_setting 里的拦截只覆盖「窗口已经显示着、用户在设置页切开关」；
+    // 这里覆盖「用户从托盘菜单把行情条拉回来」那条路径。
+    apply_ticker_click_through(app, saved_ticker_transparent(db));
+
     // 位置恢复与边界校验只有一个入口：显示器工作区并集钳制。
     // 负坐标扩展屏、任务栏与拔屏后的回退都在 window_bounds 里处理。
-    window_bounds::restore_ticker_position(&window, db, height);
+    window_bounds::restore_ticker_position(&window, db, height, width);
 
     let _ = db.set_setting(keys::TICKER_VISIBLE, "1");
     Ok(())
@@ -908,10 +963,12 @@ pub fn run() {
                 // outer 尺寸会多出一圈 inset）。尺寸与 min/max 提示一起在
                 // `set_ticker_size` 里落地 —— GTK 那个「旧 max 夹住新高度」的坑
                 // 由它「先清提示」解决，所以这里不再需要放开 resizable。
+                // 宽度也从存档读取（用户可能手动调整过），不再固定用常量。
                 let initial_ticker_height = saved_ticker_height(&db);
+                let initial_ticker_width = saved_ticker_width(&db);
                 set_ticker_size(
                     &ticker,
-                    crate::datasource::TICKER_WIDTH,
+                    initial_ticker_width,
                     initial_ticker_height,
                 );
 
@@ -920,6 +977,7 @@ pub fn run() {
                     &ticker,
                     &db,
                     initial_ticker_height,
+                    initial_ticker_width,
                 );
 
                 // 位置/尺寸变化后去抖钳制并落库：macOS/Linux 靠它完成实际钳制，
@@ -955,6 +1013,11 @@ pub fn run() {
                     let _ = ticker.set_skip_taskbar(true);
                 }
                 apply_tool_window_style(&ticker);
+
+                // 透明模式 → 启动时立刻进入忽略光标事件（用户上次保存的状态）。
+                // 这个判断必须在 setup 里 —— 窗口刚创建、还没收到任何前端的
+                // set_setting 调用，set_setting 的拦截路径此刻还没跑。
+                apply_ticker_click_through(app.handle(), saved_ticker_transparent(&db));
             }
 
             // 老板键：库里存了值才注册。放在窗口都就绪之后，让「按下去要藏的

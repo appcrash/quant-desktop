@@ -67,6 +67,12 @@ pub mod keys {
     /// 一次位移,每次重启都把行情条往上推同样的距离。
     pub const TICKER_HEIGHT: &str = "ticker_height";
 
+    /// 行情条窗口的逻辑宽度(用户手动调整后写回)。
+    ///
+    /// 与 TICKER_HEIGHT 同属运行时状态,首次启动没有存档时用 `TICKER_WIDTH`
+    /// 常量(220)兜底。允许用户调整宽度后,这个值取代了固定常量成为尺寸来源。
+    pub const TICKER_WIDTH: &str = "ticker_width";
+
     /// 一次性迁移的完成标记。内部键,不对用户暴露,因而不在 `DEFAULT_SETTINGS` 里:
     /// 它必须"不存在"才能触发迁移,给它写默认值会让迁移永不执行。
     pub const GROUPS_MIGRATED: &str = "groups_migrated";

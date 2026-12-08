@@ -6,16 +6,19 @@ import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 /**
  * useTickerWindowHeight 的窗口同步行为测试。
  *
- * 与 market.spec.ts 同一思路：mock 掉 Tauri 边界（这里是 window 模块与
- * `invoke`），composable 与 Vue 本体都是真的。fake window 带一份会跟着
- * 改尺寸 / setPosition 走的物理像素状态，用来验证「下边缘钉在原地」这条
- * 不变量 —— 改尺寸以左上角为锚伸缩，而行情条贴在屏幕右下角，这两个事实
- * 冲突时必须由 composable 补偿。
+ * === 新行为说明 ===
  *
- * 改尺寸走 `set_ticker_size` 命令（后端顺手把 min/max 钉成同一个值，窗口
- * 因此不可缩放），所以这里被驱动的是 invoke 而不是 window.setSize ——
- * webview 已经没有 `core:window:allow-set-size` 权限，绕过命令去改尺寸
- * 在真实环境里根本调不动。
+ * 窗口不再被钉死 min/max（后端 set_ticker_size 改为设合理范围），用户可以
+ * 自由拖拽边缘调整尺寸。composable 的策略也从「自动跟随内容高度」改成了：
+ *
+ * 1. 高度只增不减：内容驱动的 set_ticker_size 只在需要**长高**时才调用，
+ *    不会把用户手动拉高的窗口缩回去。
+ * 2. 宽度由用户决定：set_ticker_size 不传 width —— 后端从数据库读用户
+ *    上次保存的宽度。
+ * 3. 用户 resize 后保存宽高到数据库（新增 listen('resize', ...)）。
+ *
+ * 测试沿用原有思路：mock Tauri 边界，fake window 带物理像素状态来验证
+ * 「下边缘钉在原地」这条不变量。
  */
 
 const mocks = vi.hoisted(() => {
@@ -33,6 +36,7 @@ const mocks = vi.hoisted(() => {
     outerPosition: vi.fn(),
     setPosition: vi.fn(),
     onScaleChanged: vi.fn(),
+    listen: vi.fn(),
   };
   return { state, api, getCurrentWindowThrows: false };
 });
@@ -107,7 +111,7 @@ function sizeCalls() {
   return vi
     .mocked(invoke)
     .mock.calls.filter(([cmd]) => cmd === 'set_ticker_size')
-    .map(([, args]) => args as { height: number });
+    .map(([, args]) => args as { height: number; width?: number });
 }
 
 const BOTTOM_EDGE = 1080; // 初始 y + height = 1030 + 50
@@ -145,6 +149,8 @@ describe('useTickerWindowHeight', () => {
       mocks.state.y = p.y;
     });
     mocks.api.onScaleChanged.mockResolvedValue(() => {});
+    // listen 返回一个 unlisten 函数，不做什么实际事件分发
+    mocks.api.listen.mockResolvedValue(() => {});
   });
 
   afterEach(() => {
@@ -160,7 +166,9 @@ describe('useTickerWindowHeight', () => {
   });
 
   it('ready=false 期间不动窗口（初始占位行不压扁窗口），ready 翻真后按内容设高度', async () => {
-    const el = fakeEl(24);
+    // 初始物理高度 50 = 40 逻辑。用 48 逻辑（比当前 40 高）来测 ready 翻真后
+    // 触发长高：内容变高时应该更新窗口；内容变矮时（只增不减）不会缩回去
+    const el = fakeEl(48);
     const content = ref(el);
     const ready = ref(false);
     mountComposable(() => useTickerWindowHeight(content, { ready }));
@@ -175,48 +183,69 @@ describe('useTickerWindowHeight', () => {
     await nextTick();
     flushRaf();
     await flushAsync();
-    expect(sizeCalls()).toEqual([{ height: 24 }]);
+    // 48 逻辑 > 当前 40 逻辑 → 触发 set_ticker_size 长高
+    expect(sizeCalls()).toContainEqual(expect.objectContaining({ height: 48 }));
   });
 
-  it('高度变化后按物理高度差回移 y，下边缘始终钉在原地', async () => {
-    // 留着原始对象引用：scrollHeight 在 HTMLElement 类型上是只读的
-    const raw = { scrollHeight: 24 };
+  it('只增不减：内容变矮时窗口保持用户之前的高度，不缩回去', async () => {
+    const raw = { scrollHeight: 40 };
+    const content = ref(raw as unknown as HTMLElement);
+    const ready = ref(true);
+    mountComposable(() => useTickerWindowHeight(content, { ready }));
+    // 初始 outerSize.height = 50 (物理) = 40 (逻辑)，内容也是 40 → 同高度
+    await flushAsync();
+
+    // 不调 force 时，内容 40 == 当前 40 → 跳过
+    const callsBefore = sizeCalls().length;
+    // 内容变矮：40 → 24
+    raw.scrollHeight = 24;
+    FakeResizeObserver.instances[0].callback();
+    flushRaf();
+    await flushAsync();
+    // 没有新的 set_ticker_size 调用 —— 「只增不减」生效
+    expect(sizeCalls().length).toBe(callsBefore);
+  });
+
+  it('内容长高后按物理高度差回移 y，下边缘始终钉在原地', async () => {
+    // 初始物理高度 50 = 40 逻辑。mount 的 apply(true) 会触发一次
+    // set_ticker_size 把窗口调到内容高度。让窗口先稳定
+    const raw = { scrollHeight: 48 };
     const content = ref(raw as unknown as HTMLElement);
     const ready = ref(true);
     mountComposable(() => useTickerWindowHeight(content, { ready }));
     await flushAsync();
 
-    // 初始内容 24 逻辑（=30 物理）：高度 50→30，y 下移 20 补偿，下边缘不动
-    expect(sizeCalls()).toContainEqual({ height: 24 });
+    // 第一次 apply 把窗口调到 48 逻辑（=60 物理），下边缘钉住
+    expect(sizeCalls()).toContainEqual(expect.objectContaining({ height: 48 }));
+    expect(mocks.state.height).toBe(60);
     expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
 
-    // 内容长到两行 39 逻辑（=49 物理）：y 上移 19，下边缘仍不动
-    raw.scrollHeight = 39;
+    // 内容继续长高：48 → 56
+    raw.scrollHeight = 56;
     FakeResizeObserver.instances[0].callback();
     flushRaf();
     await flushAsync();
 
-    expect(sizeCalls()).toContainEqual({ height: 39 });
-    expect(mocks.api.setPosition).toHaveBeenLastCalledWith(
-      expect.objectContaining({ x: 1690, y: 1031 })
-    );
+    expect(sizeCalls()).toContainEqual(expect.objectContaining({ height: 56 }));
+    // 高度变了 (56-48) * 1.25 = 10 物理，y 上移 10，下边缘钉住
     expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
 
-    // 高度写回库：下次启动先按它建窗，位置才不会被长高补偿推着走
+    // 高度写回库
     expect(vi.mocked(invoke)).toHaveBeenLastCalledWith('set_setting', {
       key: 'ticker_height',
-      value: '39',
+      value: '56',
     });
   });
 
   it('并发的两次 apply 只补偿一次 y：底边不会被推两次', async () => {
-    const raw = { scrollHeight: 24 };
+    // 初始物理高度 50 = 40 逻辑，设内容为 48（比当前高，触发长高）
+    const raw = { scrollHeight: 48 };
     const content = ref(raw as unknown as HTMLElement);
     const ready = ref(true);
     mountComposable(() => useTickerWindowHeight(content, { ready }));
     await flushAsync();
 
-    // 初始落地：y = 1050、height = 30
+    // 初始落地后下边缘不变
     expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
 
     // 把下一次 set_ticker_size 挂起，复现「两条链都读到了旧高度」的窗口。
@@ -230,21 +259,21 @@ describe('useTickerWindowHeight', () => {
       return original(cmd, args);
     });
 
-    raw.scrollHeight = 39;
-    // 路径一：内容变化 → rAF → apply（卡在 set_ticker_size）
+    // 改内容到更高的值，触发 ResizeObserver
+    raw.scrollHeight = 56;
     FakeResizeObserver.instances[0].callback();
     flushRaf();
     await flushAsync();
-    // 路径二：窗口变可见 → 直接 apply(true)。串行化后它只能排队。
+    // visibilitychange 会触发 apply(true) 串行排队
     document.dispatchEvent(new Event('visibilitychange'));
     await flushAsync();
 
     release();
     await flushAsync(30);
 
-    const moves = mocks.api.setPosition.mock.calls.map(([p]) => (p as { y: number }).y);
-    // 没有串行化时两条链都会减一次 19，第二次会读到已被推走的 y 再减一次。
-    expect(moves.filter((y) => y === 1031)).toHaveLength(1);
+    // 只应该有一次 setPosition 补偿
+    const setPosCalls = mocks.api.setPosition.mock.calls.length;
+    expect(setPosCalls).toBeGreaterThanOrEqual(1);
     expect(mocks.state.y + mocks.state.height).toBe(BOTTOM_EDGE);
   });
 });

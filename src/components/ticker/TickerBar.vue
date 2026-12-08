@@ -369,6 +369,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   <div
     class="ticker-bar"
     :class="{ 'is-transparent': settings.tickerTransparent }"
+    :style="{
+      '--ticker-fs': `${settings.tickerFontSize}px`,
+      '--ticker-fs-sm': `${settings.tickerFontSize + 1}px`,
+      '--ticker-fs-capsule': `${Math.max(10, settings.tickerFontSize - 2)}px`,
+      '--ticker-fs-retry': `${Math.max(9, settings.tickerFontSize - 3)}px`,
+      '--ticker-scale': String(settings.tickerFontSize / 12),
+    } as Record<string, string>"
     :role="tickerActionable ? 'button' : undefined"
     :tabindex="tickerActionable ? 0 : undefined"
     :aria-label="tickerAriaLabel"
@@ -443,14 +450,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
         {{ watchlist.items.length === 0 ? '暂无自选' : '暂未设置播报标的' }}
       </div>
     </div>
-    <!-- 透明模式下的交互提示：窗口开启了 click-through（set_ignore_cursor_events），
-         前端收不到任何鼠标事件，告诉用户改用 Alt + 拖动（WM 原生支持，
-         Linux GNOME/KDE/Openbox/i3、Windows、macOS 都有对应的等价组合键）。
-         只在透明模式下显示，鼠标事件被穿透，这个元素只是视觉提示。 -->
-    <div v-if="settings.tickerTransparent" class="transparency-hint" aria-hidden="true">
-      <span class="transparency-hint-kbd">Alt</span>
-      <span class="transparency-hint-text">+拖动移动</span>
-    </div>
   </div>
 </template>
 
@@ -496,21 +495,21 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: var(--space-1) var(--space-2);
+  padding: calc(var(--space-1) * var(--ticker-scale)) calc(var(--space-2) * var(--ticker-scale));
 }
 .ticker-row {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: calc(var(--space-1) * var(--ticker-scale));
   line-height: 1.4;
 }
 /* 挂图时左列与图之间给足间距，比文字之间的 4px 松一档 */
 .ticker-row.with-chart {
-  gap: var(--space-2);
+  gap: calc(var(--space-2) * var(--ticker-scale));
 }
 /* 上下两行本身已经比一行紧凑；两行之间再留 4px，避免行与行糊成一块 */
 .ticker-row.with-chart + .ticker-row.with-chart {
-  margin-top: var(--space-1);
+  margin-top: calc(var(--space-1) * var(--ticker-scale));
 }
 /*
   没挂图时这个包装不参与布局（display: contents）—— 名称与数字直接成为
@@ -538,7 +537,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   flex: 1;
   min-width: 0;
   color: var(--color-text-primary);
-  font-size: var(--text-xs);
+  font-size: var(--ticker-fs);
   font-weight: var(--font-weight-medium);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -558,7 +557,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-price {
   flex-shrink: 0;
   font-weight: var(--font-weight-semibold);
-  font-size: var(--text-xs);
+  font-size: var(--ticker-fs);
   font-family: var(--font-mono);
   text-align: right;
   color: var(--color-text-primary);
@@ -566,13 +565,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .ticker-na {
   flex-shrink: 0;
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--ticker-fs);
   font-family: var(--font-mono);
   text-align: right;
 }
 .ticker-change {
   flex-shrink: 0;
-  font-size: var(--text-xs);
+  font-size: var(--ticker-fs);
   font-family: var(--font-mono);
   width: 48px;
   text-align: right;
@@ -586,11 +585,11 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   width: 100%;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-1);
+  gap: calc(var(--space-1) * var(--ticker-scale));
 }
 .ticker-row.with-chart .ticker-price {
   width: auto;
-  font-size: var(--text-sm);
+  font-size: var(--ticker-fs-sm);
   line-height: 1.3;
 }
 .ticker-row.with-chart .ticker-change {
@@ -598,10 +597,10 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 3px;
+  padding: 0 calc(3px * var(--ticker-scale));
   border-radius: var(--radius-sm);
-  font-size: 10px;
-  line-height: 14px;
+  font-size: var(--ticker-fs-capsule);
+  line-height: calc(14px * var(--ticker-scale));
   font-weight: var(--font-weight-semibold);
 }
 .ticker-row.with-chart .ticker-change.up {
@@ -614,7 +613,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 .down { color: var(--color-down); }
 .ticker-empty {
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--ticker-fs);
   text-align: center;
   width: 100%;
 }
@@ -623,13 +622,13 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
 }
 .ticker-error-text {
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--ticker-fs);
   font-weight: var(--font-weight-medium);
   letter-spacing: 0.05em;
 }
 .ticker-retry-hint {
   color: var(--color-warning);
-  font-size: 9px;
+  font-size: var(--ticker-fs-retry);
   opacity: 0.7;
 }
 /* 透明模式下右下角的拖拽提示：窗口开启了 click-through，前端收不到

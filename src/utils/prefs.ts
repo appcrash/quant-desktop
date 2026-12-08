@@ -96,6 +96,27 @@ export function clampTickerRotate(n: number): number {
   return Math.min(Math.max(Math.round(n), TICKER_ROTATE_MIN), TICKER_ROTATE_MAX);
 }
 
+/** 行情条字号：基准 12px（原来的 var(--text-xs)），范围 10–18。
+ *  太小看不清涨跌，大了一屏排不下几条 —— 18px 约是基准的 1.5 倍，窗口
+ *  高度会相应被内容撑高，但有 min_size 24px 的硬限制保底。 */
+export const TICKER_FONT_SIZE_BASE = 12;
+export const TICKER_FONT_SIZE_MIN = 10;
+export const TICKER_FONT_SIZE_MAX = 18;
+export const TICKER_FONT_SIZE_DEFAULT = 12;
+
+export function clampTickerFontSize(n: number): number {
+  if (!Number.isFinite(n)) return TICKER_FONT_SIZE_DEFAULT;
+  return Math.min(Math.max(Math.round(n), TICKER_FONT_SIZE_MIN), TICKER_FONT_SIZE_MAX);
+}
+
+/**
+ * 根据字号算 scale factor。基准字号 12 对应 scale = 1；
+ *  用来把迷你分时线的 canvas 尺寸、各种间距等按比例缩放。
+ */
+export function tickerFontScale(fontSize: number): number {
+  return fontSize / TICKER_FONT_SIZE_BASE;
+}
+
 /**
  * 行情条迷你分时线开关，默认关。
  *

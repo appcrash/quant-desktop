@@ -16,6 +16,8 @@ import {
   clampTopN,
   clampTickerItems,
   clampTickerRotate,
+  clampTickerFontSize,
+  TICKER_FONT_SIZE_DEFAULT,
   type ColumnKey,
   type DefaultSort,
   type ThemeMode,
@@ -29,6 +31,7 @@ const DEFAULTS = {
   sector_top_n: '5',
   ticker_items_per_page: '2',
   ticker_rotate_seconds: '3',
+  ticker_font_size: String(TICKER_FONT_SIZE_DEFAULT),
 } as const;
 
 /** 指数区默认勾选（与后端 `datasource::DEFAULT_INDEX_CODES` 一致）。
@@ -126,6 +129,14 @@ export const useSettingsStore = defineStore('settings', () => {
   /** 行情条迷你分时线的画法：带 x 轴线与刻度 / 只有虚线与曲线。 */
   const tickerChartStyle = computed<TickerChartStyle>(() =>
     parseTickerChartStyle(settings.value['ticker_chart_style']));
+
+  /** 行情条字号（px），范围 10–18，默认 12。同时驱动迷你分时线缩放。 */
+  const tickerFontSize = computed(() =>
+    parseCount(
+      settings.value['ticker_font_size'] ?? DEFAULTS.ticker_font_size,
+      TICKER_FONT_SIZE_DEFAULT,
+      clampTickerFontSize,
+    ));
 
   const watchlistColumns = computed<ColumnKey[]>(() =>
     parseColumns(settings.value['watchlist_columns']));
@@ -244,6 +255,10 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function setTickerChartStyle(style: TickerChartStyle) {
     await setSetting('ticker_chart_style', style);
+  }
+
+  async function setTickerFontSize(n: number) {
+    await setSetting('ticker_font_size', String(clampTickerFontSize(n)));
   }
 
   async function setWatchlistColumns(cols: ColumnKey[]) {
@@ -392,7 +407,7 @@ export const useSettingsStore = defineStore('settings', () => {
     // 派生配置
     indexCodes, marketOverviewVisible, sectorTopN, tickerVisible, tickerTransparent,
     tickerClickWakes,
-    tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, watchlistColumns, watchlistDefaultSort,
+    tickerItemsPerPage, tickerChartEnabled, tickerChartStyle, tickerFontSize, watchlistColumns, watchlistDefaultSort,
     tickerKeepInScreen, tickerRotateSeconds,
     colorScheme, bossKey,
     // 动作
@@ -401,7 +416,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setIndexCodes, setMarketOverviewVisible, setSectorTopN, setTickerVisible,
     setTickerTransparent, setTickerClickWakes, setTickerItemsPerPage, setTickerChartEnabled,
     setTickerRotateSeconds,
-    setTickerChartStyle, setTickerKeepInScreen,
+    setTickerChartStyle, setTickerKeepInScreen, setTickerFontSize,
     setWatchlistColumns,
     setWatchlistDefaultSort, setColorScheme, setBossKey,
   };

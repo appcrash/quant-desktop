@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue';
 import { useSettingsStore } from '@/stores/settings';
 import { useWatchlistStore } from '@/stores/watchlist';
 import { formatCode } from '@/utils/format';
-import { clampTickerItems, clampTickerRotate, TICKER_ITEMS_MAX, TICKER_ITEMS_MIN, TICKER_ITEMS_PRESET_MAX, TICKER_ROTATE_MAX, TICKER_ROTATE_MIN, type TickerChartStyle } from '@/utils/prefs';
+import { clampTickerItems, clampTickerRotate, clampTickerFontSize, TICKER_ITEMS_MAX, TICKER_ITEMS_MIN, TICKER_ITEMS_PRESET_MAX, TICKER_ROTATE_MAX, TICKER_ROTATE_MIN, TICKER_FONT_SIZE_MIN, TICKER_FONT_SIZE_MAX, type TickerChartStyle } from '@/utils/prefs';
 import SparklinePreview from './SparklinePreview.vue';
 import { moveByStep } from '@/utils/dragSort';
 import SettingsRow from './SettingsRow.vue';
@@ -185,6 +185,49 @@ function commitCustomRotate() {
   if (clamped !== settings.tickerRotateSeconds) void settings.setTickerRotateSeconds(clamped);
 }
 
+// ── 行情条字号 ──
+// 预设 12 / 14 / 16 / 18 px（12 是默认值），其余走「自定义」（10–18 px）。
+const fontSizePresets = [12, 14, 16, 18];
+
+type FontSizeMode = number | 'custom';
+
+function deriveFontSizeMode(n: number): FontSizeMode {
+  return fontSizePresets.includes(n) ? n : 'custom';
+}
+
+const fontSizeOptions = [
+  ...fontSizePresets.map((s) => ({ value: s as number, label: `${s}px` })),
+  { value: 'custom' as const, label: '自定义' },
+];
+
+const fontSizeMode = ref<FontSizeMode>(deriveFontSizeMode(settings.tickerFontSize));
+const customFontSizeText = ref(String(settings.tickerFontSize));
+
+watch(
+  () => settings.tickerFontSize,
+  (n) => {
+    fontSizeMode.value = deriveFontSizeMode(n);
+    customFontSizeText.value = String(n);
+  },
+);
+
+function onFontSizeModeChange(m: FontSizeMode) {
+  fontSizeMode.value = m;
+  if (m === 'custom') return; // 等用户在输入框里填，不在这里改设置
+  void settings.setTickerFontSize(m);
+}
+
+function commitCustomFontSize() {
+  const n = Number.parseInt(customFontSizeText.value, 10);
+  if (Number.isNaN(n)) {
+    customFontSizeText.value = String(settings.tickerFontSize);
+    return;
+  }
+  const clamped = clampTickerFontSize(n);
+  customFontSizeText.value = String(clamped);
+  if (clamped !== settings.tickerFontSize) void settings.setTickerFontSize(clamped);
+}
+
 /** 预览用的样例行。条数上限是 TICKER_ITEMS_MAX，所以这里必须有那么多条 ——
  *  数组短了第 5 行往后就是空白。 */
 const PREVIEW_ROWS = [
@@ -329,6 +372,30 @@ function rowTone(pct: string): 'up' | 'down' {
             :placeholder="String(settings.tickerItemsPerPage)"
             @blur="commitCustomItems"
             @keydown.enter="commitCustomItems"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="行情条字号"
+          :description="`行情条上所有文字的字号，同时驱动迷你分时线按比例缩放；范围 ${TICKER_FONT_SIZE_MIN}–${TICKER_FONT_SIZE_MAX} px`"
+        >
+          <SegmentedControl
+            :model-value="fontSizeMode"
+            :options="fontSizeOptions"
+            label="行情条字号"
+            @update:model-value="onFontSizeModeChange"
+          />
+          <input
+            v-if="fontSizeMode === 'custom'"
+            v-model="customFontSizeText"
+            class="num-input"
+            type="text"
+            inputmode="numeric"
+            maxlength="2"
+            aria-label="自定义行情条字号"
+            :placeholder="String(settings.tickerFontSize)"
+            @blur="commitCustomFontSize"
+            @keydown.enter="commitCustomFontSize"
           />
         </SettingsRow>
       </div>

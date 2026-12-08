@@ -42,6 +42,8 @@ pub mod keys {
     /// 关闭后允许拖到屏幕外（例如只露出一半），位置照常落库；启动/显示时
     /// 也不再钳制存档。见 `crate::window_bounds`。
     pub const TICKER_KEEP_IN_SCREEN: &str = "ticker_keep_in_screen";
+    /// 行情条字号（px），默认 12，范围 10–18。同时驱动迷你分时线 canvas 的缩放。
+    pub const TICKER_FONT_SIZE: &str = "ticker_font_size";
     pub const WATCHLIST_COLUMNS: &str = "watchlist_columns";
     pub const WATCHLIST_DEFAULT_SORT: &str = "watchlist_default_sort";
     pub const COLOR_SCHEME: &str = "color_scheme";
@@ -393,6 +395,8 @@ impl Database {
         // 默认限制在屏幕内：这是 1.7.2 起的行为，也是「不会拖丢」的兜底。
         // 关闭后允许把行情条拖出工作区（半隐藏/完全移出），位置照常记住。
         (keys::TICKER_KEEP_IN_SCREEN, "1"),
+        // 行情条字号，基准 12px（见 utils/prefs 的 TICKER_FONT_SIZE_BASE）。
+        (keys::TICKER_FONT_SIZE, "12"),
         // 自选列表
         (keys::WATCHLIST_COLUMNS, DEFAULT_WATCHLIST_COLUMNS_JSON),
         (keys::WATCHLIST_DEFAULT_SORT, ""),

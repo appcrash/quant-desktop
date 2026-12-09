@@ -371,8 +371,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
     :class="{ 'is-transparent': settings.tickerTransparent }"
     :style="{
       '--ticker-fs': `${settings.tickerFontSize}px`,
-      '--ticker-fs-sm': `${settings.tickerFontSize + 1}px`,
-      '--ticker-fs-capsule': `${Math.max(10, settings.tickerFontSize - 2)}px`,
       '--ticker-fs-retry': `${Math.max(9, settings.tickerFontSize - 3)}px`,
       '--ticker-scale': String(settings.tickerFontSize / 12),
     } as Record<string, string>"
@@ -411,29 +409,22 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
           v-for="item in visibleItems"
           :key="item.code"
           class="ticker-row"
-          :class="{ 'with-chart': showChart }"
         >
-          <!-- 左侧上下两行：名称 / 价格+涨跌。右侧整块留给分时图，
-               图高 ≈ 两行字，形状才看得出。 -->
-          <div class="ticker-text">
-            <span class="ticker-name">{{ item.name }}</span>
-            <span class="ticker-figures">
-              <span
-                v-if="item.price !== null"
-                class="ticker-price tabular-nums"
-                :class="item.changePct !== null && item.changePct >= 0 ? 'up' : 'down'"
-              >{{ formatPrice(item.price) }}</span>
-              <span v-else class="ticker-na">--</span>
-              <span
-                v-if="item.changePct !== null"
-                class="ticker-change tabular-nums"
-                :class="item.changePct >= 0 ? 'up' : 'down'"
-              >{{ item.changePct >= 0 ? '+' : '' }}{{ item.changePct.toFixed(2) }}%</span>
-            </span>
-          </div>
-          <!-- 每行自己的迷你分时线：与行情同一横轴（09:30–15:00），一眼对应到
-               左边这行字。heightReady 之前窗口还是占位行的高度，此时挂载会让
-               窗口先长高再被内容量回来，跳过它。 -->
+          <!-- 单行：名称 / 价格 / 涨跌 / 迷你分时线 横向排。
+               不挂图时也是这一套 —— 只是不渲染最后的 <TickerSparkline>，
+               所以右侧直接没东西了，天然退化成三列布局。 -->
+          <span class="ticker-name">{{ item.name }}</span>
+          <span
+            v-if="item.price !== null"
+            class="ticker-price tabular-nums"
+            :class="item.changePct !== null && item.changePct >= 0 ? 'up' : 'down'"
+          >{{ formatPrice(item.price) }}</span>
+          <span v-else class="ticker-na">--</span>
+          <span
+            v-if="item.changePct !== null"
+            class="ticker-change tabular-nums"
+            :class="item.changePct >= 0 ? 'up' : 'down'"
+          >{{ item.changePct >= 0 ? '+' : '' }}{{ item.changePct.toFixed(2) }}%</span>
           <TickerSparkline
             v-if="showChart"
             :code="item.code"
@@ -503,28 +494,21 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   gap: calc(var(--space-1) * var(--ticker-scale));
   line-height: 1.4;
 }
-/* 挂图时左列与图之间给足间距，比文字之间的 4px 松一档 */
-.ticker-row.with-chart {
-  gap: calc(var(--space-2) * var(--ticker-scale));
-}
-/* 上下两行本身已经比一行紧凑；两行之间再留 4px，避免行与行糊成一块 */
-.ticker-row.with-chart + .ticker-row.with-chart {
-  margin-top: calc(var(--space-1) * var(--ticker-scale));
+/* 图表在行尾时给它前面多松一档间距，避免曲线贴到涨跌数字上 */
+.ticker-row > .sparkline-wrapper {
+  margin-left: calc(var(--space-1) * var(--ticker-scale));
+  flex-shrink: 0;
 }
 /*
-  没挂图时这个包装不参与布局（display: contents）—— 名称与数字直接成为
-  `.ticker-row` 的 flex 子项，仍是原来的一行三段；挂图时它才立起来变成
-  上下两行的文字列。一份 DOM 两种排布，不用把模板写两遍。
+  旧模板用过的 `.ticker-text` + `.ticker-figures` 包装现在不存在了，
+  下面这两条选择器保留但改成单行默认值 —— 名称撑满剩余空间，
+  价格与涨跌按内容宽靠右。
 */
 .ticker-text {
   display: contents;
 }
 .ticker-row.with-chart .ticker-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
+  display: contents;
 }
 .ticker-figures {
   display: flex;
@@ -533,7 +517,7 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   flex-shrink: 0;
 }
 .ticker-name {
-  /* 一行三段时占满剩余宽度，把价格与涨跌推到右边；上下两行时按内容走 */
+  /* 单行里占满剩余宽度，把价格与涨跌推到右边；名称过长时截断 */
   flex: 1;
   min-width: 0;
   color: var(--color-text-primary);
@@ -542,12 +526,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* 上下两行时名称不再需要撑宽（列本身已经 flex:1），只要允许它收缩截断 ——
-   `flex: 1` 在纵向的列里会沿主轴长高，那是另一回事。 */
-.ticker-row.with-chart .ticker-name {
-  flex: 0 1 auto;
-  line-height: 1.3;
 }
 /*
   价格按内容宽：短价格（ETF 常见 1.234）不再占着 46px 的空列，省下的宽度
@@ -575,39 +553,6 @@ async function handleClick(event: MouseEvent | KeyboardEvent) {
   font-family: var(--font-mono);
   width: 48px;
   text-align: right;
-}
-/*
-  挂图后两行文字的字号/权重拉开一档：价格是主角（12px/600，跟着方向着色），
-  名称退成 11px/500；涨跌收进同色浅底的小胶囊，与右侧曲线共用同一种颜色。
-  胶囊只改变文字块内部的观感，不占额外行高。
-*/
-.ticker-row.with-chart .ticker-figures {
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: calc(var(--space-1) * var(--ticker-scale));
-}
-.ticker-row.with-chart .ticker-price {
-  width: auto;
-  font-size: var(--ticker-fs-sm);
-  line-height: 1.3;
-}
-.ticker-row.with-chart .ticker-change {
-  width: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 calc(3px * var(--ticker-scale));
-  border-radius: var(--radius-sm);
-  font-size: var(--ticker-fs-capsule);
-  line-height: calc(14px * var(--ticker-scale));
-  font-weight: var(--font-weight-semibold);
-}
-.ticker-row.with-chart .ticker-change.up {
-  background: var(--color-up-bg);
-}
-.ticker-row.with-chart .ticker-change.down {
-  background: var(--color-down-bg);
 }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }

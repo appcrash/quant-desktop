@@ -409,17 +409,12 @@ function rowTone(pct: string): 'up' | 'down' {
               v-for="row in previewRows"
               :key="row.name"
               class="preview-row"
-              :class="{ 'with-chart': settings.tickerChartEnabled }"
             >
-              <span class="preview-text">
-                <span class="preview-name">{{ row.name }}</span>
-                <span class="preview-figures">
-                  <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
-                  <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
-                </span>
-              </span>
-              <!-- 迷你分时用与行情条同一套画法（同一个 paintTickerSparkline），
-                   这里画的就是实际会看到的样子；示意数据，不发请求。 -->
+              <!-- 单行：名称 / 价格 / 涨跌 / 迷你分时线 横向排，
+                   和实际行情条的 DOM 结构一致；不挂图时直接不渲染最后的图。 -->
+              <span class="preview-name">{{ row.name }}</span>
+              <span class="preview-price" :class="rowTone(row.pct)">{{ row.price }}</span>
+              <span class="preview-pct" :class="rowTone(row.pct)">{{ row.pct }}</span>
               <SparklinePreview
                 v-if="settings.tickerChartEnabled"
                 :chart-style="settings.tickerChartStyle"
@@ -535,30 +530,11 @@ function rowTone(pct: string): 'up' | 'down' {
   line-height: 1.4;
   font-size: var(--text-xs);
 }
-/*
-  与行情条同一套排布规则：挂图时左列上下两行 + 右侧图，关掉图时退回一行三段。
-  预览要是画不出这个差别，它就只是在骗人。
-*/
-.preview-row.with-chart {
-  gap: var(--space-2);
-}
-.preview-row.with-chart + .preview-row.with-chart {
-  margin-top: var(--space-1);
-}
-.preview-text {
-  display: contents;
-}
-.preview-row.with-chart .preview-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-.preview-figures {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-1);
+/* 预览里图表在行尾，同样多松一档间距 */
+.preview-row > .sparkline-wrapper,
+.preview-row > :deep(.sparkline-wrapper) {
+  margin-left: var(--space-1);
+  flex-shrink: 0;
 }
 .preview-name {
   flex: 1;
@@ -566,10 +542,6 @@ function rowTone(pct: string): 'up' | 'down' {
   overflow: hidden;
   white-space: nowrap;
   color: var(--color-text-primary);
-}
-.preview-row.with-chart .preview-name {
-  flex: 0 1 auto;
-  line-height: 1.3;
 }
 .preview-price {
   text-align: right;
@@ -579,33 +551,6 @@ function rowTone(pct: string): 'up' | 'down' {
   width: 48px;
   text-align: right;
   font-family: var(--font-mono);
-}
-/* 与行情条的挂图态一致：价格 12px/600、涨跌收进同色胶囊 */
-.preview-row.with-chart .preview-figures {
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-}
-.preview-row.with-chart .preview-price {
-  width: auto;
-  font-size: var(--text-sm);
-  line-height: 1.3;
-  font-weight: var(--font-weight-semibold);
-}
-.preview-row.with-chart .preview-pct {
-  width: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 3px;
-  border-radius: var(--radius-sm);
-  font-size: 10px;
-  line-height: 14px;
-  font-weight: var(--font-weight-semibold);
-  background: var(--color-up-bg);
-}
-.preview-row.with-chart .preview-pct.down {
-  background: var(--color-down-bg);
 }
 .up { color: var(--color-up); }
 .down { color: var(--color-down); }
